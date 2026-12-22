@@ -6,6 +6,15 @@ from ulab import numpy as np
 from ulab import scipy as usignal
 
 
+# Normalización con referencia fija (basado en los datos de entrenamiento)
+DB_MIN = -62.0       # Mismo valor usado en PyTorch
+DB_MAX = 24.0        # Mismo valor usado en PyTorch
+INV_DB_RANGE = 1.0 / (DB_MAX - DB_MIN)
+
+# Ganancia del micrófono (para igualar con los audios de entrenamiento)
+GANANCIA_MIC = 4.3
+
+
 # =========================================================
 # 1. CLASES DE SALIDA DEL MODELO (15 CLASES)
 # =========================================================
@@ -51,12 +60,15 @@ def grabar_un_segundo(audio_in, sample_rate=16000, aplicar_hp=True):
 
     # Extraer los 16 bits superiores de cada palabra de 32 bits (formato INMP441)
     raw16 = np.frombuffer(raw_buffer, dtype=np.int16)
-    audio_float = raw16[1::2] / 16384.0
+    # Se aplica el escalado de entrada en la captura
+    audio_float = raw16[1::2] * (GANANCIA_MIC / 16384.0)
 
+    
     del raw_buffer, mv, raw16
     gc.collect()
 
     if aplicar_hp:
+        # Filtro de 100 Hz
         hp_sos = np.array([[0.9807, -0.9807, 0.0, 1.0, -0.9615, 0.0]], dtype=np.float)
         audio_float = usignal.signal.sosfilt(hp_sos, audio_float)
 
@@ -64,10 +76,11 @@ def grabar_un_segundo(audio_in, sample_rate=16000, aplicar_hp=True):
     return audio_float
 
 
-def extraer_espectrograma_1s(audio, mel_fb_T, hann_win, hop_length=160, win_length=512, n_fft=512, amin=1e-10, top_db=80.0):
+def extraer_espectrograma_1s(audio, mel_fb_T, hann_win, hop_length=160, win_length=512, n_fft=512, amin=1e-10):
     """
     Calcula el espectrograma log-mel normalizado (64, 101) con padding reflejado
-    equivalente a center=True en PyTorch/torchaudio.
+    equivalente a center=True en PyTorch/torchaudio y con normalización
+    de referencia fija idéntica a la usada en entrenamiento sobre SpeechCommands.
     """
     pad_width = win_length // 2
     left = audio[pad_width:0:-1]
@@ -97,19 +110,15 @@ def extraer_espectrograma_1s(audio, mel_fb_T, hann_win, hop_length=160, win_leng
     del audio_padded
     gc.collect()
 
-    # Conversión a dB y normalización Min-Max [0, 1]
+    # Conversión a dB
     mel_spec = np.maximum(mel_spec, amin)
     mel_spec = np.log10(mel_spec)
     mel_spec *= 10.0
-
-    if top_db is not None:
-        max_db = np.max(mel_spec)
-        mel_spec = np.maximum(mel_spec, max_db - top_db)
-
-    t_min = np.min(mel_spec)
-    t_max = np.max(mel_spec)
-    mel_spec -= t_min
-    mel_spec /= (t_max - t_min) + 1e-8
+        
+    # Normalización con referencia fija
+    mel_spec -= DB_MIN 
+    mel_spec *= INV_DB_RANGE 
+    mel_spec = np.clip(mel_spec, 0.0, 1.0)
 
     return mel_spec.transpose()  # Forma (64, 101)
 
@@ -148,7 +157,7 @@ class AudioSNNPico:
         self.beta1 = 0.99
         self.beta2 = 0.95
         self.umbral = 0.5
-        self.enc_threshold = 0.1
+        self.enc_threshold = 0.25
 
         self.mem1 = np.zeros(self.hidden, dtype=np.float)
         self.spk1 = np.zeros(self.hidden, dtype=np.float)
@@ -226,7 +235,7 @@ class AudioSNNPico:
 
 
 # =========================================================
-# 4. EJECUCIÓN PUNTUAL DE 1 SEGUNDO
+# 4. EJECUCIÓN DE 1 SEGUNDO
 # =========================================================
 SAMPLE_RATE = 16000
 N_FFT = 512
@@ -281,6 +290,19 @@ try:
         win_length=WIN_LENGTH,
         n_fft=N_FFT
     )
+    
+    # Diagnóstico micro
+    umbral = 0.25
+    rms = float(np.sqrt(np.mean(audio_1s * audio_1s)))
+    pico = float(np.max(abs(audio_1s)))
+    spec_min = float(np.min(espectrograma))
+    spec_max = float(np.max(espectrograma))
+    spec_mean = float(np.mean(espectrograma))
+    activos = int(np.sum(espectrograma > umbral))
+    print(f"Audio -> Pico: {pico:.4f} | RMS: {rms:.4f}")
+    print(f"Spec  -> Min: {spec_min:.3f} | Max: {spec_max:.3f} | Media: {spec_mean:.3f} | Activos: {activos}/6464")
+
+
     del audio_1s
     gc.collect()
     t_spec_ms = time.ticks_diff(time.ticks_ms(), t0_spec)
@@ -295,7 +317,7 @@ try:
     top_spikes = conteos_lista[idx]
     total_spikes = sum(conteos_lista)
 
-    #print(f"\nTiempos -> Espectrograma: {t_spec_ms} ms | Inferencia SNN: {t_inf_ms} ms")
+    print(f"\nTiempos -> Espectrograma: {t_spec_ms} ms | Inferencia SNN: {t_inf_ms} ms")
     print(f"\nPredicción: {clase} (Spike ganadora: {top_spikes} / Total: {total_spikes})")
     print("Conteos por clase:", conteos_lista)
 

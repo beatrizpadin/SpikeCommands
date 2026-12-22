@@ -153,7 +153,7 @@ class AudioSNNPico:
         self.beta1 = 0.99
         self.beta2 = 0.95
         self.umbral = 0.5
-        self.enc_threshold = 0.1
+        self.enc_threshold = 0.25
 
         # Búferes preasignados
         self.mem1 = np.zeros(self.hidden, dtype=np.float)
@@ -247,7 +247,6 @@ HOP_LENGTH = 160
 NUM_MELS = 64
 
 
-#archivo_audio = "three_01_439c84f4.wav"
 archivo_audio = "four_02_6a27a9bf.wav"
 
 # 1. Cargar recursos estáticos y pesos del modelo
@@ -268,7 +267,6 @@ log_mel = extraer_log_mel_streaming(
 log_mel_torch = log_mel.transpose()
 del audio, log_mel
 gc.collect()
-
 
 # 3. Ejecutar inferencia SNN
 idx, conteos = modelo_snn.predecir(log_mel_torch)
